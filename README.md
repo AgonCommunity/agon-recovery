@@ -26,6 +26,17 @@ Depending on the Agon system, these are the options for flashing the utility to:
 ## Flashing the utility
 Flashing the utility is best done using the [web programmer](https://envenomator.github.io/). If your browser is incompatible, follow the [documentation](https://github.com/envenomator/envenomator.github.io) from the web programmer to flash the utility using a commandline script or graphical tool.
 
+To use the bundled flashing scripts, create a `firmware` directory at the repository root and save `merged.bin` from the `Latest` release as `firmware/merged.bin`. Run the flashing script from the `scripts` directory.
+
+For a local SPIFFS build, install [ez80asm](https://github.com/AgonCommunity/agon-ez80asm/releases) and PlatformIO. From the repository root, run:
+
+```sh
+mkdir -p data
+ez80asm src_flash/flash.s data/flash.bin
+curl -fsSL https://github.com/AgonPlatform/agon-mos/releases/latest/download/MOS.bin -o data/MOS.bin
+pio run --target buildfs
+```
+
 ## Usage
 After flashing the utility to an ESP32, it presents the status of the ZDI interface and a menu if the connection is up.
 

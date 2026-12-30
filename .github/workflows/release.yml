@@ -1,0 +1,94 @@
+name: Release recovery firmware
+
+on: push
+
+permissions:
+  contents: write
+
+concurrency:
+  group: recover-latest
+  queue: max
+
+env:
+  EZ80ASM_URL: https://github.com/AgonCommunity/agon-ez80asm/releases/latest/download/ez80asm-linux_x86_64.tar.gz
+  MOS_URL: https://github.com/AgonPlatform/agon-mos/releases/latest/download/MOS.bin
+  VDP_URL: https://github.com/AgonPlatform/agon-vdp/releases/latest/download/firmware.bin
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.11'
+
+      - name: Install and verify prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y curl jq git
+          python -m pip install 'platformio>=6,<7' 'esptool>=4.7,<5'
+          pio --version
+          esptool.py version
+          gh --version
+
+      - name: Assemble flash loader for SPIFFS
+        run: |
+          curl -fsSL --retry 3 "$EZ80ASM_URL" -o "$RUNNER_TEMP/ez80asm.tar.gz"
+          tar -xzf "$RUNNER_TEMP/ez80asm.tar.gz" -C "$RUNNER_TEMP" bin/ez80asm
+          mkdir -p data
+          "$RUNNER_TEMP/bin/ez80asm" src_flash/flash.s data/flash.bin
+          test -s data/flash.bin
+
+      - name: Download MOS and VDP firmware
+        run: |
+          mkdir -p firmware/input
+          curl -fsSL --retry 3 "$MOS_URL" -o data/MOS.bin
+          curl -fsSL --retry 3 "$VDP_URL" -o firmware/input/firmware.bin
+          test -s data/MOS.bin
+          test -s firmware/input/firmware.bin
+
+      - name: Build filesystem and recovery firmware
+        run: |
+          pio run --target buildfs
+          pio run
+
+      - name: Merge recovery binaries
+        run: |
+          rm -f firmware/merged.bin
+          esptool.py --chip esp32 merge_bin -o firmware/merged.bin \
+            --flash_mode dio --flash_freq 40m --flash_size 4MB \
+            0x1000 .pio/build/esp32dev/bootloader.bin \
+            0x8000 .pio/build/esp32dev/partitions.bin \
+            0x10000 .pio/build/esp32dev/firmware.bin \
+            0x150000 firmware/input/firmware.bin \
+            0x290000 .pio/build/esp32dev/spiffs.bin
+
+      - name: Publish Latest binaries
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          assets=(
+            firmware/merged.bin
+            .pio/build/esp32dev/firmware.bin
+            .pio/build/esp32dev/bootloader.bin
+            .pio/build/esp32dev/partitions.bin
+            .pio/build/esp32dev/spiffs.bin
+          )
+          for asset in "${assets[@]}"; do
+            if [[ ! -s "$asset" ]]; then
+              echo "::error::Missing or empty release asset $asset"
+              exit 1
+            fi
+          done
+          notes="Recovery firmware built from commit $GITHUB_SHA"
+          previous=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" |
+            jq -r '.[] | select(.tag_name == "Latest") | .id')
+          if [[ -n "$previous" ]]; then
+            gh release delete Latest --yes --cleanup-tag
+          fi
+          gh release create Latest --target "$GITHUB_SHA" --latest --title Latest \
+            --notes "$notes" "${assets[@]}"
